@@ -9,6 +9,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/utils/errkit"
 	gitlab "gitlab.com/gitlab-org/api/client-go"
 )
@@ -73,8 +74,15 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 			return
 		}
 
-		// Add a subdirectory with the project ID as the subdirectory within the location
-		projectOutputPath := filepath.Join(location, project.Path)
+		// Add a subdirectory with the project Path as the subdirectory within
+		// the location. project.Path is returned by the GitLab API and can
+		// contain unexpected characters; refuse to create a directory outside
+		// the configured GitLab templates location.
+		projectOutputPath, err := filepathutil.SafeJoin(location, project.Path)
+		if err != nil {
+			gologger.Error().Msgf("Skipping GitLab project %d: unsafe project path %q: %v", projectID, project.Path, err)
+			return
+		}
 
 		// Ensure the subdirectory exists or create it if it doesn't yet exist
 		err = os.MkdirAll(projectOutputPath, 0755)
@@ -112,8 +120,15 @@ func (bk *customTemplateGitLabRepo) Download(_ context.Context) {
 					return
 				}
 
-				// Write the downloaded template to the local filesystem at the location with the filename of the blob name
-				err = os.WriteFile(filepath.Join(projectOutputPath, f.FileName), contents, 0644)
+				// f.FileName comes from the GitLab API; refuse to write
+				// outside the project's output directory if it carries path
+				// separators or parent-directory references.
+				outputFile, err := filepathutil.SafeJoin(projectOutputPath, f.FileName)
+				if err != nil {
+					gologger.Error().Msgf("Skipping GitLab project (%s) file with unsafe name %q: %v", project.Name, f.FileName, err)
+					continue
+				}
+				err = os.WriteFile(outputFile, contents, 0644)
 				if err != nil {
 					gologger.Error().Msgf("error writing GitLab project (%s) file: %s %s", project.Name, f.FileName, err)
 					return

@@ -12,6 +12,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/utils/errkit"
 )
 
@@ -89,8 +90,17 @@ func (bk *customTemplateAzureBlob) Download(ctx context.Context) {
 		for _, blob := range resp.Segment.BlobItems {
 			// If the blob is a .yaml download the file to the local filesystem
 			if strings.HasSuffix(*blob.Name, ".yaml") {
+				// Blob names are controlled by the container owner and can
+				// contain path separators or parent-directory segments. Refuse
+				// to write outside the configured download path so a poisoned
+				// (or shared) container cannot overwrite trusted templates.
+				outputPath, err := filepathutil.SafeJoin(downloadPath, *blob.Name)
+				if err != nil {
+					gologger.Error().Msgf("Refusing to download template with unsafe blob name %q: %v", *blob.Name, err)
+					continue
+				}
 				// Download the template to the local filesystem at the downloadPath
-				err := downloadTemplate(bk.azureBlobClient, bk.containerName, *blob.Name, filepath.Join(downloadPath, *blob.Name), ctx)
+				err = downloadTemplate(bk.azureBlobClient, bk.containerName, *blob.Name, outputPath, ctx)
 				if err != nil {
 					gologger.Error().Msgf("Error downloading template: %v", err)
 				} else {

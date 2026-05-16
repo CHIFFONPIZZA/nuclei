@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/alecthomas/chroma/quick"
 	"github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/retryablehttp-go"
 	pdcpauth "github.com/projectdiscovery/utils/auth/pdcp"
 	"github.com/projectdiscovery/utils/errkit"
@@ -20,6 +22,12 @@ import (
 const (
 	aiTemplateGeneratorAPIEndpoint = "https://api.projectdiscovery.io/v1/template/ai"
 )
+
+// aiTemplateIDPattern restricts the template_id returned by the AI generator
+// API to a strict allowlist before it is used as a filename component.
+// Real PDCP template IDs follow this shape; anything else is treated as an
+// attempt to influence the on-disk path.
+var aiTemplateIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 type AITemplateResponse struct {
 	CanRun     bool   `json:"canRun"`
@@ -45,14 +53,26 @@ func getAIGeneratedTemplates(prompt string, options *types.Options) ([]string, e
 		return nil, errkit.Newf("Failed to generate template: %v", err)
 	}
 
+	// The template_id is used as a filename component on disk. The AI
+	// generator is an external service, so the response must be treated as
+	// untrusted: a malformed (or attacker-influenced) id of the form
+	// "../cves/2024/some-cve" would let the response body overwrite an
+	// existing trusted template, which the next `nuclei` run would auto-load.
+	// Enforce a strict id shape before any path is built from it.
+	if !aiTemplateIDPattern.MatchString(templateID) {
+		return nil, errkit.Newf("AI generator returned an invalid template id")
+	}
+
 	pdcpTemplateDir := filepath.Join(config.DefaultConfig.GetTemplateDir(), "pdcp")
 	if err := os.MkdirAll(pdcpTemplateDir, 0755); err != nil {
 		return nil, errkit.Newf("Failed to create pdcp template directory: %v", err)
 	}
 
-	templateFile := filepath.Join(pdcpTemplateDir, templateID+".yaml")
-	err = os.WriteFile(templateFile, []byte(template), 0644)
+	templateFile, err := filepathutil.SafeJoin(pdcpTemplateDir, templateID+".yaml")
 	if err != nil {
+		return nil, errkit.Newf("AI generator returned an invalid template id")
+	}
+	if err := os.WriteFile(templateFile, []byte(template), 0644); err != nil {
 		return nil, errkit.Newf("Failed to generate template: %v", err)
 	}
 

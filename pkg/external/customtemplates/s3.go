@@ -14,6 +14,7 @@ import (
 	"github.com/projectdiscovery/gologger"
 	nucleiConfig "github.com/projectdiscovery/nuclei/v3/pkg/catalog/config"
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
+	filepathutil "github.com/projectdiscovery/nuclei/v3/pkg/utils/filepath"
 	"github.com/projectdiscovery/utils/errkit"
 	stringsutil "github.com/projectdiscovery/utils/strings"
 )
@@ -83,8 +84,13 @@ func NewS3Providers(options *types.Options) ([]*customTemplateS3Bucket, error) {
 }
 
 func downloadToFile(downloader *manager.Downloader, targetDirectory, bucket, key string) error {
-	// Create the directories in the path
-	file := filepath.Join(targetDirectory, key)
+	// S3 object keys can contain arbitrary byte sequences, including path
+	// separators and parent-directory segments. Treat the key as untrusted
+	// and refuse to materialize anything outside of targetDirectory.
+	file, err := filepathutil.SafeJoin(targetDirectory, key)
+	if err != nil {
+		return errkit.Newf("refusing to download S3 object with unsafe key %q: %v", key, err)
+	}
 	// If empty dir in s3
 	if stringsutil.HasSuffixI(key, "/") {
 		return os.MkdirAll(file, 0775)
